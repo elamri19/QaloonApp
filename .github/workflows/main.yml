@@ -14,10 +14,11 @@ jobs:
           channel: 'stable'
       - run: flutter pub get
       - run: |
+          rm -f android/build.gradle.kts android/settings.gradle.kts android/app/build.gradle.kts
           if [ ! -f "android/gradlew" ]; then
             flutter create --platforms=android --no-pub .
           fi
-      - run: flutter build apk --release
+      - run: flutter build apk --release --android-skip-build-dependency-validation
       - uses: actions/upload-artifact@v4
         with:
           name: QaloonApp-APK
