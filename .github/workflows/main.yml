@@ -19,12 +19,13 @@ jobs:
           rm -rf android
           flutter create --platforms=android --org com.tarseekh --project-name qaloon_app .
           sed -i 's/<application/<uses-permission android:name="android.permission.RECORD_AUDIO"\/>\n    <uses-permission android:name="android.permission.INTERNET"\/>\n    <application/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/android:label="qaloon_app"/android:label="ترسيخ"/' android/app/src/main/AndroidManifest.xml
           INSTALLED_NDK=$(ls /usr/local/lib/android/sdk/ndk | tail -n 1)
           sed -i "s/ndkVersion = flutter.ndkVersion/ndkVersion = \"$INSTALLED_NDK\"/" android/app/build.gradle.kts
       - run: flutter pub get
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
-          name: QaloonApp-APK
+          name: Tarseekh-Qaloon-APK
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
