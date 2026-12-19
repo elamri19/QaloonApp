@@ -8,6 +8,22 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost
 
       - uses: actions/checkout@v4
+
+      - name: Download offline Quran ASR model
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p assets/models
+          curl -fL --retry 3 --connect-timeout 30 \
+            -o assets/models/zipformer_p_arabic_v3_c16.int8.onnx \
+            'https://huggingface.co/halawanyAi/natlu-zipformer-p-arabic-v3-c16/resolve/df8ec413aea3e0ec0e69fc816889f0dbf4aa91a3/zipformer_p_arabic_v3_c16.int8.onnx'
+          curl -fL --retry 3 --connect-timeout 30 \
+            -o assets/models/tokens.txt \
+            'https://huggingface.co/nooralmuslimin/noor-tasmi-zipformer-p-arabic-v3/resolve/e90d629aa32742bf8e94ca624f7ec698e5955943/tokens.txt'
+          curl -fL --retry 3 --connect-timeout 30 \
+            -o assets/models/LICENSE-NPL-1.2.txt \
+            'https://huggingface.co/halawanyAi/natlu-zipformer-p-arabic-v3-c16/resolve/df8ec413aea3e0ec0e69fc816889f0dbf4aa91a3/LICENSE'
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
