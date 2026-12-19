@@ -30,6 +30,9 @@ class RecitationController extends ChangeNotifier {
   List<String> _utterance = const <String>[];
   int _accepted = 0;
 
+  // يُرفع عند اكتمال آية لطلب إعادة تشغيل محرك الصوت وتفريغ مخزنه.
+  bool _ayahBoundary = false;
+
   /// النص العثماني المشكّل كما يظهر للمستخدم (للعرض فقط).
   List<String> get displayWords => _displayWords;
 
@@ -75,14 +78,15 @@ class RecitationController extends ChangeNotifier {
   }
 
   /// يستقبل نتيجة محرك التعرف الصوتي.
-  void feed(String transcript, {required bool finalResult}) {
-    if (isFinished) return;
+  /// يعيد true عندما تكتمل آية ويجب إعادة تشغيل الاستماع لتفريغ مخزن المحرك.
+  bool feed(String transcript, {required bool finalResult}) {
+    if (isFinished) return false;
 
     var tokens = ArabicNormalizer.words(transcript);
     tokens = _dropFillers(tokens);
     if (tokens.isEmpty) {
       if (finalResult) _clearUtterance();
-      return;
+      return false;
     }
 
     var same = 0;
@@ -92,26 +96,36 @@ class RecitationController extends ChangeNotifier {
       same++;
     }
 
-    // قد يعيد المحرك تصحيح بداية الجملة في نتيجة لاحقة؛ نرجع المؤشر قليلاً.
+    // قد يعيد المحرك تصحيح بداية الجملة في نتيجة لاحقة؛ نرجع المؤشر قليلاً،
+    // لكن لا نرجع أبداً إلى ما قبل بداية الآية الحالية.
     if (same < _accepted) {
+      final minCursor = _start[_current];
       final rewind = _accepted - same;
-      _cursor = (_cursor - rewind).clamp(0, _words.length).toInt();
-      _hinted.removeWhere((i) => i >= _cursor);
-      _accepted = same;
-      _syncAyah();
+      final target = (_cursor - rewind).clamp(minCursor, _words.length).toInt();
+      if (target < _cursor) {
+        _cursor = target;
+        _hinted.removeWhere((i) => i >= _cursor);
+        _accepted = same;
+        _syncAyah();
+      } else {
+        _accepted = same;
+      }
     }
 
     var changed = false;
+    final ayahBefore = _current;
     for (var i = same; i < tokens.length && !isFinished; i++) {
       if (_consume(tokens[i], strict: finalResult)) {
         _accepted++;
         changed = true;
+        if (_current != ayahBefore) break;
       }
     }
 
     _utterance = List<String>.unmodifiable(tokens);
-    if (finalResult) _clearUtterance();
-    if (changed || finalResult) notifyListeners();
+    if (finalResult || _ayahBoundary) _clearUtterance();
+    if (changed || finalResult || _ayahBoundary) notifyListeners();
+    return _ayahBoundary && !isFinished;
   }
 
   void _clearUtterance() {
@@ -143,6 +157,8 @@ class RecitationController extends ChangeNotifier {
     while (_current < ayahs.length - 1 && _cursor >= _end[_current]) {
       _current++;
       _status = 'أحسنت! آية جديدة';
+      // إعادة تشغيل المحرك هنا لتفريغ مخزنه المؤقت وبدء الآية التالية من الصفر.
+      _ayahBoundary = true;
     }
   }
 
@@ -160,10 +176,12 @@ class RecitationController extends ChangeNotifier {
   void hint() {
     if (isFinished) return;
     final index = _cursor;
+    final ayahBefore = _current;
     _hinted.add(index);
     _cursor = index + 1;
     _status = 'تلميح: ${_words[index]}';
     _advanceAyah();
+    if (_current != ayahBefore) _clearUtterance();
     notifyListeners();
   }
 
@@ -175,6 +193,7 @@ class RecitationController extends ChangeNotifier {
     _cursor = start;
     _hinted.removeWhere((i) => i >= start && i < end);
     _clearUtterance();
+    _ayahBoundary = false;
     _status = 'أعد تسميع الآية ${ayahs[_current].reference}';
     notifyListeners();
   }
@@ -185,6 +204,7 @@ class RecitationController extends ChangeNotifier {
     _hinted.clear();
     _mistakes = 0;
     _clearUtterance();
+    _ayahBoundary = false;
     _status = 'اضغط على الميكروفون لبدء التسميع';
     notifyListeners();
   }

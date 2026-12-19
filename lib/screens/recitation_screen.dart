@@ -85,9 +85,20 @@ class _RecitationScreenState extends State<RecitationScreen> {
   }
 
   void Function(String, bool) get _onText => (text, finalResult) {
-        _controller.feed(text, finalResult: finalResult);
-        if (_sessionActive && _controller.isFinished) {
+        final currentBefore = _controller.currentAyah;
+        final completedAyah = _controller.feed(text, finalResult: finalResult);
+
+        if (!_sessionActive) return;
+
+        if (_controller.isFinished) {
           unawaited(_stopSession());
+          return;
+        }
+
+        // اكتمال آية: أعد تشغيل المحرك فوراً لتفريغ مخزنه المؤقت
+        // واستقبال كلمات الآية التالية من الصفر، مع بقاء الواجهة "نشطة".
+        if (completedAyah || _controller.currentAyah != currentBefore) {
+          _scheduleRestart(force: true);
         }
       };
 
@@ -128,9 +139,11 @@ class _RecitationScreenState extends State<RecitationScreen> {
     }
   }
 
-  /// إعادة تشغيل فورية بعد توقف محرك الصوت أثناء التنفس بين الآيات.
-  void _scheduleRestart() {
-    if (_restartTimer?.isActive ?? false) return;
+  /// إعادة تشغيل فورية بعد توقف محرك الصوت أثناء التنفس أو بين الآيات.
+  /// عند [force] (اكتمال آية) نعيد التشغيل حتى لو كان هناك مؤقت قائم.
+  void _scheduleRestart({bool force = false}) {
+    if (!force && (_restartTimer?.isActive ?? false)) return;
+    _restartTimer?.cancel();
     _restartTimer = Timer(Duration.zero, () async {
       _restartTimer = null;
       if (!_sessionActive || _controller.isFinished) return;
@@ -177,6 +190,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
       _sessionActive = false;
       _restartTimer?.cancel();
       _restartTimer = null;
+      await WakelockPlus.disable();
     }
   }
 

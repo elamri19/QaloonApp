@@ -11,8 +11,8 @@ class SpeechService {
   /// الحد الأعلى لاستماع متواصل قبل إعادة تشغيل المحرك تلقائياً.
   static const Duration listenFor = Duration(minutes: 10);
 
-  /// إعادة تشغيل فورية بعد توقف مؤقت للالتقاط الأنفاس.
-  static const Duration restartDelay = Duration(milliseconds: 150);
+  /// إعادة تشغيل فورية بعد توقف مؤقت للالتقاط الأنفاس أو بين الآيات.
+  static const Duration restartDelay = Duration(milliseconds: 100);
 
   bool _ready = false;
   String _localeId = 'ar-TN';
@@ -49,7 +49,7 @@ class SpeechService {
   }) =>
       _listen(onText: onText, onStatus: onStatus, onError: onError, restart: false);
 
-  /// يوقف الجلسة الحالية نظيفاً ثم يعيد فتح الميكروفون بعد ١٥٠ ملّي ثانية.
+  /// يوقف الجلسة الحالية نظيفاً ثم يعيد فتح الميكروفون بعد ١٠٠ ملّي ثانية.
   Future<bool> restart({
     required void Function(String text, bool finalResult) onText,
     void Function(String status)? onStatus,
