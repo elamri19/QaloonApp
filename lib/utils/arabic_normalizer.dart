@@ -54,6 +54,50 @@ class ArabicNormalizer {
         .toList(growable: false);
   }
 
+  /// الحروف الأساسية التي يخرجها نموذج قرآن CTC كرموز صوتية.
+  static const String baseLetters = 'ابتثجحخدذرزسشصضطظعغفقكلمنهوي';
+
+  static const Map<String, String> _phonemeMap = <String, String>{
+    'أ': 'ا',
+    'إ': 'ا',
+    'آ': 'ا',
+    'ٱ': 'ا',
+    'ٲ': 'ا',
+    'ٳ': 'ا',
+    'ؤ': 'و',
+    'ئ': 'ي',
+    'ة': 'ه',
+    'ى': 'ي',
+    'ں': 'ن',
+    '۾': 'م',
+    'ڇ': '',
+    'ؙ': '',
+    'ۜ': '',
+    'ۥ': '',
+    'ۦ': '',
+    '۪': '',
+    'ـ': '',
+  };
+
+  /// يحوّل أي نص (مخرجات النموذج الصوتية أو كلمة من المصحف) إلى سلسلة
+  /// حروف مجرّدة متطابقة، مع ضغط الحروف المكرّرة بسبب التشديد أو المد.
+  ///
+  /// مثال: "الله" و"اللَّهِ" كلاهما يعطي: ا ل ه.
+  static List<String> phonemeChars(String input) {
+    final text = normalize(input);
+    final out = <String>[];
+    for (final rune in text.runes) {
+      final char = String.fromCharCode(rune);
+      final mapped = _phonemeMap[char] ?? char;
+      if (mapped.isEmpty || !baseLetters.contains(mapped)) continue;
+      if (out.isNotEmpty && out.last == mapped) continue;
+      out.add(mapped);
+    }
+    return out;
+  }
+
+  static String phonemeKey(String input) => phonemeChars(input).join();
+
   /// مسافة التحرير مع إيقاف مبكر؛ كافية لكلمات قصيرة ومتوسطة.
   static int distance(String a, String b, int max) {
     if ((a.length - b.length).abs() > max) return max + 1;

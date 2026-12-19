@@ -33,6 +33,15 @@ class RecitationController extends ChangeNotifier {
   // يُرفع عند اكتمال آية لطلب إعادة تشغيل محرك الصوت وتفريغ مخزنه.
   bool _ayahBoundary = false;
 
+  // حالة المحرك المتدفق: الحروف المقروءة وموضعنا داخل الكلمة الحالية.
+  List<String> _heardPrev = const <String>[];
+  int _wordPos = 0;
+
+  static const List<String> _openings = <String>[
+    'اعوذباللهمنالشيطانالرجيم',
+    'بسماللهالرحمنالرحيم',
+  ];
+
   /// النص العثماني المشكّل كما يظهر للمستخدم (للعرض فقط).
   List<String> get displayWords => _displayWords;
 
@@ -128,6 +137,119 @@ class RecitationController extends ChangeNotifier {
     return _ayahBoundary && !isFinished;
   }
 
+  /// يستقبل النص المتراكم من محرك CTC المتدفق (حروف بلا فواصل غالباً).
+  /// يحاذي الحروف المقروءة مع حروف آيات قالون، ويتجاوز ما سقط من التعرف.
+  /// يعيد true عند اكتمال آية ليُعاد ضبط مخزن النموذج من غير إغلاق الميكروفون.
+  bool feedStream(String transcript) {
+    if (isFinished) return false;
+    _ayahBoundary = false;
+
+    final heard = ArabicNormalizer.phonemeChars(_stripOpening(transcript));
+    if (heard.isEmpty) return false;
+
+    var start = 0;
+    final limit = heard.length < _heardPrev.length
+        ? heard.length
+        : _heardPrev.length;
+    while (start < limit && heard[start] == _heardPrev[start]) {
+      start++;
+    }
+
+    final cursorBefore = _cursor;
+    if (_heardPrev.isNotEmpty && start < _heardPrev.length) {
+      // المحرك صحّح بداية النص: أعد المحاذاة من بداية الآية بدل احتساب مكرر.
+      _cursor = _start[_current];
+      _hinted.removeWhere((i) => i >= _start[_current]);
+      _wordPos = 0;
+      start = 0;
+    }
+
+    final ayahBefore = _current;
+    for (var i = start; i < heard.length && !isFinished; i++) {
+      _consumeChar(heard[i]);
+      if (_current != ayahBefore) break;
+    }
+
+    final crossed = _current != ayahBefore;
+    _heardPrev = crossed
+        ? const <String>[]
+        : List<String>.unmodifiable(heard);
+    if (crossed) {
+      _wordPos = 0;
+      _clearUtterance();
+    }
+    if (crossed || _cursor != cursorBefore) notifyListeners();
+    return crossed && !isFinished;
+  }
+
+  static String _stripOpening(String input) {
+    var text = ArabicNormalizer.normalize(input).replaceAll(' ', '');
+    for (var pass = 0; pass < 3; pass++) {
+      var removed = 0;
+      for (final phrase in _openings) {
+        final max = phrase.length < text.length ? phrase.length : text.length;
+        var k = 0;
+        while (k < max && text[k] == phrase[k]) {
+          k++;
+        }
+        if (k >= (phrase.length * 0.75).round()) {
+          text = text.substring(k);
+          removed = k;
+          break;
+        }
+      }
+      if (removed == 0) break;
+    }
+    return text;
+  }
+
+  bool _consumeChar(String ch) {
+    if (_cursor >= _words.length) return false;
+    final expected = ArabicNormalizer.phonemeChars(_words[_cursor]);
+    if (expected.isEmpty) return _finishWord();
+
+    if (_wordPos < expected.length && ch == expected[_wordPos]) {
+      _wordPos++;
+      if (_wordPos >= expected.length) return _finishWord();
+      return false;
+    }
+
+    // حرف سقط في التعرف: تجاوز موضعاً أو موضعين داخل الكلمة نفسها.
+    for (var j = _wordPos + 1;
+        j < expected.length && j <= _wordPos + 2;
+        j++) {
+      if (ch == expected[j]) {
+        _wordPos = j + 1;
+        if (_wordPos >= expected.length) return _finishWord();
+        return false;
+      }
+    }
+
+    // كلمة كاملة سقطت في التعرف: تجاوزها بصمت داخل الآية الحالية فقط.
+    for (var k = 1; k <= 2 && _cursor + k < _end[_current]; k++) {
+      final next = ArabicNormalizer.phonemeChars(_words[_cursor + k]);
+      if (next.isNotEmpty && ch == next[0]) {
+        _cursor += k;
+        _wordPos = 1;
+        _status = 'تجاوز كلمة لم يسمعها المحرك';
+        if (next.length == 1) return _finishWord();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _finishWord() {
+    _hinted.remove(_cursor);
+    _cursor++;
+    _wordPos = 0;
+    _status = 'أحسنت، واصل';
+    final before = _current;
+    _advanceAyah();
+    if (isFinished) _status = 'تمّ التسميع بفضل الله';
+    return before != _current;
+  }
+
   void _clearUtterance() {
     _utterance = const <String>[];
     _accepted = 0;
@@ -181,7 +303,13 @@ class RecitationController extends ChangeNotifier {
     _cursor = index + 1;
     _status = 'تلميح: ${_words[index]}';
     _advanceAyah();
-    if (_current != ayahBefore) _clearUtterance();
+    if (_current != ayahBefore) {
+      _clearUtterance();
+      _heardPrev = const <String>[];
+      _wordPos = 0;
+    } else {
+      _wordPos = 0;
+    }
     notifyListeners();
   }
 
@@ -193,6 +321,8 @@ class RecitationController extends ChangeNotifier {
     _cursor = start;
     _hinted.removeWhere((i) => i >= start && i < end);
     _clearUtterance();
+    _heardPrev = const <String>[];
+    _wordPos = 0;
     _ayahBoundary = false;
     _status = 'أعد تسميع الآية ${ayahs[_current].reference}';
     notifyListeners();
@@ -204,6 +334,8 @@ class RecitationController extends ChangeNotifier {
     _hinted.clear();
     _mistakes = 0;
     _clearUtterance();
+    _heardPrev = const <String>[];
+    _wordPos = 0;
     _ayahBoundary = false;
     _status = 'اضغط على الميكروفون لبدء التسميع';
     notifyListeners();

@@ -9,7 +9,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  speech_to_text: ^7.5.0
+  speech_to_text: ^7.5.0            # خيار احتياطي فقط
+  sherpa_onnx: ^2.0.4               # تعرف متدفق محلي بلا إنترنت
+  record: ^7.2.0                    # بث PCM 16kHz إلى النموذج
+  path_provider: 2.1.5             # مثبّتة: الإصدارات الأحدث تتطلب Dart 3.13+
   shared_preferences: ^2.3.0
   wakelock_plus: ^1.2.10
 
@@ -31,6 +34,7 @@ flutter:
   uses-material-design: true
   assets:
     - assets/quran_qaloon.json
+    - assets/models/
   fonts:
     - family: UthmanicQaloun
       fonts:

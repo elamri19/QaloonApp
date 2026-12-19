@@ -35,11 +35,13 @@ class _RecitationScreenState extends State<RecitationScreen> {
   final GlobalKey _currentKey = GlobalKey();
 
   String? _error;
+  String? _info;
   int _lastCurrent = 0;
 
   /// الجلسة تبقى نشطة بين الآيات؛ لا يُغلق الميكروفون إلا يدوياً أو بنهاية السورة.
   bool _sessionActive = false;
   bool _restarting = false;
+  bool _ignoreUntilReset = false;
   Timer? _restartTimer;
 
   @override
@@ -78,15 +80,21 @@ class _RecitationScreenState extends State<RecitationScreen> {
     _sessionActive = false;
     unawaited(WakelockPlus.disable());
     _controller.removeListener(_onControllerChanged);
-    unawaited(_speech.cancel());
+    unawaited(_speech.dispose());
     _scroll.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   void Function(String, bool) get _onText => (text, finalResult) {
+        // بين اكتمال الآية وإعادة ضبط مخزن النموذج لا نستقبل نصاً قديماً.
+        if (_ignoreUntilReset || !_sessionActive) return;
         final currentBefore = _controller.currentAyah;
-        final completedAyah = _controller.feed(text, finalResult: finalResult);
+        // المحرك المحلي يبث نصاً متدفقاً بلا فواصل، فيُحاذى على مستوى الحروف؛
+        // والمحرك الاحتياطي يُطابق على مستوى الكلمات.
+        final completedAyah = _speech.usesLocalModel
+            ? _controller.feedStream(text)
+            : _controller.feed(text, finalResult: finalResult);
 
         if (!_sessionActive) return;
 
@@ -98,6 +106,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
         // اكتمال آية: أعد تشغيل المحرك فوراً لتفريغ مخزنه المؤقت
         // واستقبال كلمات الآية التالية من الصفر، مع بقاء الواجهة "نشطة".
         if (completedAyah || _controller.currentAyah != currentBefore) {
+          _ignoreUntilReset = true;
           _scheduleRestart(force: true);
         }
       };
@@ -117,10 +126,20 @@ class _RecitationScreenState extends State<RecitationScreen> {
     if (_restarting) return;
     final s = status.toLowerCase();
 
+    if (s.contains('loading')) {
+      if (mounted) setState(() => _info = 'جارٍ تجهيز نموذج التلاوة المحلي...');
+      return;
+    }
+
     if (s.contains('listening')) {
       _restartTimer?.cancel();
       _restartTimer = null;
-      if (mounted && _error != null) setState(() => _error = null);
+      if (mounted && (_error != null || _info != null)) {
+        setState(() {
+          _error = null;
+          _info = _speech.engineLabel;
+        });
+      }
       if (!_controller.listening) _controller.setListening(true);
       return;
     }
@@ -153,6 +172,9 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
   Future<bool> _beginListening({bool restarting = false}) async {
     _restarting = true;
+    if (!restarting && mounted) {
+      setState(() => _info = 'جارٍ تجهيز نموذج التلاوة المحلي...');
+    }
     final bool started;
     try {
       started = restarting
@@ -168,11 +190,13 @@ class _RecitationScreenState extends State<RecitationScreen> {
             );
     } finally {
       _restarting = false;
+      _ignoreUntilReset = false;
     }
 
     if (started && _sessionActive && !_controller.isFinished) {
       await WakelockPlus.enable();
       if (!_controller.listening) _controller.setListening(true);
+      if (mounted) setState(() => _info = _speech.engineLabel);
     }
     return started;
   }
@@ -197,6 +221,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
   /// الحالة الوحيدة لإغلاق الميكروفون: إيقاف يدوي أو انتهاء آخر آية.
   Future<void> _stopSession() async {
     _sessionActive = false;
+    _ignoreUntilReset = false;
     _restartTimer?.cancel();
     _restartTimer = null;
     await WakelockPlus.disable();
@@ -296,6 +321,17 @@ class _RecitationScreenState extends State<RecitationScreen> {
               style: TextStyle(
                 fontSize: 12,
                 color: theme.colorScheme.error,
+              ),
+            ),
+          ],
+          if (_info != null && _error == null) ...[
+            const SizedBox(height: 6),
+            Text(
+              _info!,
+              style: TextStyle(
+                fontSize: 11,
+                color: theme.colorScheme.onSecondaryContainer
+                    .withOpacity(0.75),
               ),
             ),
           ],
