@@ -23,6 +23,7 @@ jobs:
           INSTALLED_NDK=$(ls /usr/local/lib/android/sdk/ndk | tail -n 1)
           sed -i "s/ndkVersion = flutter.ndkVersion/ndkVersion = \"$INSTALLED_NDK\"/" android/app/build.gradle.kts
       - run: flutter pub get
+      - run: dart run flutter_launcher_icons
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
