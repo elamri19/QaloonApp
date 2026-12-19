@@ -185,6 +185,7 @@ class RecitationController extends ChangeNotifier {
     }
 
     final ayahBefore = _current;
+    final statusBefore = _status;
     for (var i = start; i < heard.length && !isFinished; i++) {
       _consumeChar(heard[i]);
       if (_current != ayahBefore) break;
@@ -196,7 +197,9 @@ class RecitationController extends ChangeNotifier {
       _wordPos = 0;
       _clearUtterance();
     }
-    if (crossed || _cursor != cursorBefore) notifyListeners();
+    if (crossed || _cursor != cursorBefore || _status != statusBefore) {
+      notifyListeners();
+    }
     return crossed && !isFinished;
   }
 
@@ -397,11 +400,11 @@ class RecitationController extends ChangeNotifier {
     if (eKey == hKey) return true;
 
     final maxLen = eKey.length > hKey.length ? eKey.length : hKey.length;
-    final threshold = maxLen <= 3 ? 0.85 : 0.75;
-    final maxDist = ((1.0 - threshold) * maxLen).floor();
-    final allowed = maxDist < 1 ? 1 : maxDist;
-    final d = ArabicNormalizer.distance(eKey, hKey, allowed);
-    if (d > allowed) return false;
+    // كلمات قصيرة (<=3 أحرف) تحتاج دقة أعلى؛ الطويلة تسمح بتسامح أكبر.
+    final threshold = maxLen <= 3 ? 0.75 : 0.65;
+    final maxDist = ((1.0 - threshold) * maxLen).ceil();
+    final d = ArabicNormalizer.distance(eKey, hKey, maxDist);
+    if (d > maxDist) return false;
     final sim = 1.0 - (d / maxLen);
     return sim >= threshold;
   }

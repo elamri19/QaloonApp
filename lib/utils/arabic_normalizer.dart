@@ -6,32 +6,42 @@ class ArabicNormalizer {
   // حروف رسم قالون الخاصة (ألف الوصل وأشكالها) => ألف عادية.
   static final RegExp _qaloonAlif = RegExp(r'[\u0870-\u0882]');
 
-  // التشكيل، وعلامات الوقف، وعلامات قالون الإضافية.
+  // التشكيل، وعلامات الوقف، وعلامات قالون/النموذج الإضافية.
   static final RegExp _marks = RegExp(
     r'[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0887-\u0888\u08D3-\u08FF\uFE70-\uFEFF]',
   );
 
   static final RegExp _ayahMarker = RegExp(r'\(\s*\d+\s*\)');
   static final RegExp _hamza = RegExp(r'[أإآٱٲٳء]');
-  static final RegExp _punctuation = RegExp(r'[.,!?،؛:؟؛]');
+  static final RegExp _punctuation = RegExp(r'[.,!?،؛:؟؛\u060C\u061B\u061F]');
   static final RegExp _lamAlif = RegExp(r'[\uFEF5-\uFEFD]');
   static final RegExp _spaces = RegExp(r'\s+');
+  // أحرف عربية أخرى لا تظهر في القراءة المفروءة وتُزال.
+  static final RegExp _stripChars = RegExp(r'[\u06D0\u06E5\u06E6\u06DA\u08DE\u08DF]');
+  // أي رمز غير حرف عربي موحّد يُعامل فاصل/ضجيجاً ويُزال.
+  static final RegExp _nonArabic = RegExp(r'[^\u0621-\u064A\u0660-\u0669\s]');
 
   static String normalize(String input) {
     var s = input.replaceAll(_ayahMarker, ' ');
     s = s.replaceAllMapped(_qaloonAlif, (_) => 'ا');
     s = s.replaceAll(_lamAlif, 'لا');
     s = s.replaceAll(_marks, '');
+    s = s.replaceAll(_stripChars, '');
 
     s = s.replaceAll(_hamza, 'ا');
     s = s.replaceAll('ؤ', 'و');
     s = s.replaceAll('ئ', 'ي');
     s = s.replaceAll('ة', 'ه');
     s = s.replaceAll('ى', 'ي');
-    // رسم قالون يستخدم الياء الفارسية في بعض المواضع.
+    // رسم قالون يستخدم الياء/الكاف/النون الفارسية في بعض المواضع أو مخرجات النموذج.
     s = s.replaceAll('\u06CC', 'ي');
+    s = s.replaceAll('\u06A9', 'ك');
+    s = s.replaceAll('\u06BA', 'ن');
     s = s.replaceAll('ـ', '');
     s = s.replaceAll(_punctuation, ' ');
+    // نتلفّظ الأرقام العربية الهندية كرموز غير قرآنية => تُحذف من المطابقة.
+    s = s.replaceAll(RegExp(r'[\u0660-\u0669]'), ' ');
+    s = s.replaceAll(_nonArabic, ' ');
 
     return s.replaceAll(_spaces, ' ').trim();
   }
@@ -64,10 +74,13 @@ class ArabicNormalizer {
     'ٱ': 'ا',
     'ٲ': 'ا',
     'ٳ': 'ا',
+    'ء': 'ا',
     'ؤ': 'و',
     'ئ': 'ي',
     'ة': 'ه',
     'ى': 'ي',
+    'ی': 'ي',
+    'ک': 'ك',
     'ں': 'ن',
     '۾': 'م',
     'ڇ': '',
@@ -76,6 +89,7 @@ class ArabicNormalizer {
     'ۥ': '',
     'ۦ': '',
     '۪': '',
+    'ٮ': 'ب',
     'ـ': '',
   };
 
@@ -84,12 +98,34 @@ class ArabicNormalizer {
   ///
   /// مثال: "الله" و"اللَّهِ" كلاهما يعطي: ا ل ه.
   static List<String> phonemeChars(String input) {
-    final text = normalize(input);
+    // نمر على النص الخام أولاً ثم نطبّق نفس قواعد التطبيع حتى لا تضيع رموز
+    // نموذج natlu-zipformer (ۥ ۦ ۜ ڇ ں ؙ ٲ ٰ/حركات/مدود) قبل المقارنة.
+    final raw = input
+        .replaceAll(_ayahMarker, ' ')
+        .replaceAll(_marks, '')
+        .replaceAll(_stripChars, '')
+        .replaceAllMapped(_qaloonAlif, (_) => 'ا')
+        .replaceAll(_lamAlif, 'لا')
+        .replaceAll(_punctuation, ' ')
+        .replaceAll('ـ', '');
     final out = <String>[];
-    for (final rune in text.runes) {
+    for (final rune in raw.runes) {
       final char = String.fromCharCode(rune);
-      final mapped = _phonemeMap[char] ?? char;
-      if (mapped.isEmpty || !baseLetters.contains(mapped)) continue;
+      if (_spaces.hasMatch(char)) continue;
+      var mapped = _phonemeMap[char] ?? char;
+      // رموز المد الصغيرة من النموذج: تُحذف (المصحف المجرّد لا يحتويها).
+      if (mapped == 'ۥ' || mapped == 'ۦ') {
+        mapped = '';
+      }
+      if (mapped.isEmpty) continue;
+      if (!baseLetters.contains(mapped)) {
+        // جرّب تطبيع الرمز المفرد كحل أخير (يغطي أشكالاً نادرة).
+        final fallback = normalize(char);
+        if (fallback.isEmpty) continue;
+        mapped = fallback;
+      }
+      if (mapped.length != 1 || !baseLetters.contains(mapped)) continue;
+      // ضغط التكرار (التشديد/المد الطويل) لإنتاج هيكل ثابت.
       if (out.isNotEmpty && out.last == mapped) continue;
       out.add(mapped);
     }

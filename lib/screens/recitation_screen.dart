@@ -41,6 +41,8 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
   String? _error;
   String? _info;
+  String _liveText = '';
+  String _engineStatus = 'لم يبدأ المحرك بعد';
   int _lastCurrent = 0;
 
   /// الجلسة تبقى نشطة بين الآيات؛ لا يُغلق الميكروفون إلا يدوياً أو بنهاية السورة.
@@ -224,6 +226,11 @@ class _RecitationScreenState extends State<RecitationScreen> {
         // بين اكتمال الآية وإعادة ضبط مخزن النموذج لا نستقبل نصاً قديماً.
         if (_ignoreUntilReset || !_sessionActive) return;
 
+        final preview = text.trim();
+        if (mounted && preview.isNotEmpty && preview != _liveText) {
+          setState(() => _liveText = preview);
+        }
+
         if (_detecting) {
           unawaited(_tryDetect(text));
           return;
@@ -255,7 +262,12 @@ class _RecitationScreenState extends State<RecitationScreen> {
   void Function(String) get _onError => _handleError;
 
   void _handleError(String message) {
-    if (mounted) setState(() => _error = message);
+    if (mounted) {
+      setState(() {
+        _error = message;
+        _engineStatus = 'خطأ: $message';
+      });
+    }
     if (_controller.listening) {
       _controller.setListening(false);
     }
@@ -267,16 +279,22 @@ class _RecitationScreenState extends State<RecitationScreen> {
     final s = status.toLowerCase();
 
     if (s.contains('loading')) {
-      if (mounted) setState(() => _info = 'جارٍ تجهيز نموذج التلاوة المحلي...');
+      if (mounted) {
+        setState(() {
+          _engineStatus = 'جارٍ تجهيز المحرك المحلي...';
+          _info = 'جارٍ تجهيز نموذج التلاوة المحلي...';
+        });
+      }
       return;
     }
 
     if (s.contains('listening')) {
       _restartTimer?.cancel();
       _restartTimer = null;
-      if (mounted && (_error != null || _info != null)) {
+      if (mounted) {
         setState(() {
           _error = null;
+          _engineStatus = _speech.statusLabel;
           _info = _speech.engineLabel;
         });
       }
@@ -347,7 +365,13 @@ class _RecitationScreenState extends State<RecitationScreen> {
       return;
     }
 
-    if (mounted) setState(() => _error = null);
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _liveText = '';
+        _engineStatus = 'جارٍ تشغيل المحرك...';
+      });
+    }
     _sessionActive = true;
     final started = await _beginListening();
     if (!started) {
@@ -355,6 +379,12 @@ class _RecitationScreenState extends State<RecitationScreen> {
       _restartTimer?.cancel();
       _restartTimer = null;
       await WakelockPlus.disable();
+      if (mounted) {
+        setState(() {
+          _engineStatus = _speech.statusLabel;
+          _error ??= _speech.initError ?? 'تعذر بدء الاستماع';
+        });
+      }
     }
   }
 
@@ -366,15 +396,21 @@ class _RecitationScreenState extends State<RecitationScreen> {
     _restartTimer = null;
     await WakelockPlus.disable();
     await _speech.cancel();
-    if (mounted && _controller.listening) {
-      _controller.setListening(false);
+    if (mounted) {
+      if (_controller.listening) _controller.setListening(false);
+      setState(() => _engineStatus = _speech.statusLabel);
     }
   }
 
   Future<void> _restartGame() async {
     await _stopSession();
     _controller.reset();
-    if (mounted && _error != null) setState(() => _error = null);
+    if (mounted) {
+      setState(() {
+        _error = null;
+        _liveText = '';
+      });
+    }
   }
 
   @override
@@ -426,6 +462,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
         : _controller.listening
             ? Icons.graphic_eq
             : Icons.info_outline;
+    final live = _liveText.isEmpty ? '— (لم يُلتقط نص بعد)' : _liveText;
 
     return Container(
       width: double.infinity,
@@ -458,6 +495,41 @@ class _RecitationScreenState extends State<RecitationScreen> {
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: BoxDecoration(
+              color: theme.colorScheme.surface.withOpacity(0.65),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: theme.colorScheme.outline.withOpacity(0.2),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'المحرك: $_engineStatus',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: theme.colorScheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'الالتقاط الحي: $live',
+                  textDirection: TextDirection.rtl,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.4,
+                    color: theme.colorScheme.onSurface.withOpacity(0.9),
+                  ),
+                ),
+              ],
+            ),
           ),
           if (_error != null) ...[
             const SizedBox(height: 6),

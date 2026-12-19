@@ -296,6 +296,7 @@ class QuranSearchIndex {
           }
         }
         final threshold = expected.length <= 3 ? 0.85 : 0.75;
+        final threshold = expected.length <= 3 ? 0.75 : 0.65;
         if (bestPos >= 0 && bestSim >= threshold) {
           matched++;
           compared++;
@@ -449,11 +450,11 @@ class QuranSearchIndex {
 
     final maxLen =
         ayahKey.length > spokenKey.length ? ayahKey.length : spokenKey.length;
-    final threshold = maxLen <= 3 ? 0.85 : 0.75;
-    final maxDist = ((1.0 - threshold) * maxLen).floor();
-    final allowed = maxDist < 1 ? 1 : maxDist;
-    final d = ArabicNormalizer.distance(ayahKey, spokenKey, allowed);
-    if (d > allowed) return false;
+    // كلمات قصيرة (<=3 أحرف) تحتاج دقة أعلى؛ الطويلة تسمح بتسامح أكبر.
+    final threshold = maxLen <= 3 ? 0.75 : 0.65;
+    final maxDist = ((1.0 - threshold) * maxLen).ceil();
+    final d = ArabicNormalizer.distance(ayahKey, spokenKey, maxDist);
+    if (d > maxDist) return false;
     final sim = 1.0 - (d / maxLen);
     return sim >= threshold;
   }

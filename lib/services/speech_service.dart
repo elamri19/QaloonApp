@@ -21,19 +21,28 @@ class SpeechService {
   bool _ready = false;
   bool _useLocal = true;
   String _localeId = 'ar-TN';
+  String? _initError;
   void Function(String status)? _statusListener;
 
   bool get usesLocalModel => _useLocal;
   bool get isListening => _useLocal ? _local.isListening : _stt.isListening;
   bool get ready => _ready;
   String get localeId => _localeId;
-  String get engineLabel =>
-      _useLocal ? 'تسميع محلي متصل • بلا إنترنت' : 'التعرف الصوتي على الجهاز';
+  String? get initError => _initError;
+  String get engineLabel => _useLocal
+      ? 'محرك القرآن المحلي (Sherpa/Zipformer)'
+      : 'محرك النظام الاحتياطي (speech_to_text)';
+  String get statusLabel {
+    if (!_ready && _initError != null) return 'فشل التهيئة: $_initError';
+    if (!_ready) return 'المحرك غير مهيأ بعد';
+    return engineLabel;
+  }
 
   Future<bool> init({void Function(String message)? onError}) async {
     if (_ready) return true;
 
-    final localOk = await _local.init();
+    String? localError;
+    final localOk = await _local.init(onError: (m) => localError = m);
     _useLocal = localOk;
 
     if (!_useLocal) {
@@ -42,9 +51,11 @@ class SpeechService {
         onStatus: (status) => _statusListener?.call(status),
       );
       if (!ok) {
-        onError?.call('الميكروفون غير متاح. تحقق من الأذونات.');
+        _initError = localError ?? 'الميكروفون/المحرك غير متاح. تحقق من الأذونات.';
+        onError?.call(_initError!);
         return false;
       }
+      _initError = localError; // local failed, but fallback ok
 
       final locales = await _stt.locales();
       for (final id in <String>['ar-TN', 'ar-SA', 'ar-EG', 'ar-MA', 'ar']) {
