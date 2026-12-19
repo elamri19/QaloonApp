@@ -84,7 +84,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('ترسيخ'),
+        title: const Text(
+          'ترسيخ',
+          style: TextStyle(
+            fontFamily: 'ArefRuqaa',
+            fontSize: 30,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         actions: [
           IconButton(
             tooltip: widget.dark ? 'الوضع النهاري' : 'الوضع الليلي',
@@ -220,7 +227,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           title: Text(
             surah.name,
-            style: const TextStyle(fontFamily: 'Qaloon', fontSize: 22),
+            style: const TextStyle(fontFamily: 'UthmanicQaloun', fontSize: 22),
           ),
           subtitle: Text(
             '${ar(surah.ayahs.length)} آية • الجزء ${ar(surah.juz)}',

@@ -14,6 +14,7 @@ class RecitationController extends ChangeNotifier {
   final String title;
 
   late final List<String> _words;
+  late final List<String> _displayWords;
   late final List<int> _start;
   late final List<int> _end;
 
@@ -29,6 +30,9 @@ class RecitationController extends ChangeNotifier {
   List<String> _utterance = const <String>[];
   int _accepted = 0;
 
+  /// النص العثماني المشكّل كما يظهر للمستخدم (للعرض فقط).
+  List<String> get displayWords => _displayWords;
+
   List<String> get words => _words;
   int get cursor => _cursor;
   int get currentAyah => _current;
@@ -40,6 +44,10 @@ class RecitationController extends ChangeNotifier {
 
   int indexOf(int ayahIndex, int wordIndex) => _start[ayahIndex] + wordIndex;
 
+  /// كلمات آية بعينها بالتشكيل الكامل، للعرض في وضع التسميع.
+  List<String> displayWordsOf(int ayahIndex) =>
+      _displayWords.sublist(_start[ayahIndex], _end[ayahIndex]);
+
   bool isVisible(int ayahIndex, int wordIndex) =>
       indexOf(ayahIndex, wordIndex) < _cursor;
 
@@ -50,13 +58,20 @@ class RecitationController extends ChangeNotifier {
     _start = List<int>.filled(ayahs.length, 0);
     _end = List<int>.filled(ayahs.length, 0);
     final all = <String>[];
+    final shown = <String>[];
 
     for (var i = 0; i < ayahs.length; i++) {
+      final normalized = ArabicNormalizer.words(ayahs[i].text);
+      var display = ArabicNormalizer.displayWords(ayahs[i].text);
+      if (display.length != normalized.length) display = normalized;
+
       _start[i] = all.length;
-      all.addAll(ArabicNormalizer.words(ayahs[i].text));
+      all.addAll(normalized);
+      shown.addAll(display);
       _end[i] = all.length;
     }
     _words = List<String>.unmodifiable(all);
+    _displayWords = List<String>.unmodifiable(shown);
   }
 
   /// يستقبل نتيجة محرك التعرف الصوتي.
@@ -177,7 +192,12 @@ class RecitationController extends ChangeNotifier {
   void setListening(bool value) {
     if (_listening == value) return;
     _listening = value;
-    _status = value ? 'أصغي إليك...' : 'توقف الاستماع';
+    if (value) {
+      _status = 'أصغي إليك...';
+    } else if (!isFinished) {
+      // عند اكتمال السورة نُبقي رسالة النجاح ظاهرة ولا نستبدلها.
+      _status = 'توقف الاستماع';
+    }
     notifyListeners();
   }
 

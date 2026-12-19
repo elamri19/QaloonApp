@@ -1,11 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../controllers/recitation_controller.dart';
 import '../models/quran.dart';
 import '../services/speech_service.dart';
-import '../utils/arabic_normalizer.dart';
 import '../utils/format.dart';
 
 class RecitationScreen extends StatefulWidget {
@@ -30,7 +30,6 @@ class RecitationScreen extends StatefulWidget {
 
 class _RecitationScreenState extends State<RecitationScreen> {
   late final RecitationController _controller;
-  late final List<List<String>> _wordCache;
   final SpeechService _speech = SpeechService();
   final ScrollController _scroll = ScrollController();
   final GlobalKey _currentKey = GlobalKey();
@@ -38,18 +37,26 @@ class _RecitationScreenState extends State<RecitationScreen> {
   String? _error;
   int _lastCurrent = 0;
 
+  /// الجلسة تبقى نشطة بين الآيات؛ لا يُغلق الميكروفون إلا يدوياً أو بنهاية السورة.
+  bool _sessionActive = false;
+  bool _restarting = false;
+  Timer? _restartTimer;
+
   @override
   void initState() {
     super.initState();
     _controller = RecitationController(widget.ayahs, title: widget.title);
-    _wordCache = [
-      for (final ayah in widget.ayahs) ArabicNormalizer.words(ayah.text),
-    ];
     _controller.addListener(_onControllerChanged);
   }
 
   void _onControllerChanged() {
     if (mounted) setState(() {});
+
+    if (_sessionActive && _controller.isFinished) {
+      unawaited(_stopSession());
+      return;
+    }
+
     if (_controller.currentAyah != _lastCurrent) {
       _lastCurrent = _controller.currentAyah;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -67,6 +74,9 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
   @override
   void dispose() {
+    _restartTimer?.cancel();
+    _sessionActive = false;
+    unawaited(WakelockPlus.disable());
     _controller.removeListener(_onControllerChanged);
     unawaited(_speech.cancel());
     _scroll.dispose();
@@ -74,34 +84,118 @@ class _RecitationScreenState extends State<RecitationScreen> {
     super.dispose();
   }
 
-  Future<void> _toggleListening() async {
-    if (_speech.isListening) {
-      await _speech.stop();
+  void Function(String, bool) get _onText => (text, finalResult) {
+        _controller.feed(text, finalResult: finalResult);
+        if (_sessionActive && _controller.isFinished) {
+          unawaited(_stopSession());
+        }
+      };
+
+  void Function(String) get _onStatus => _handleStatus;
+  void Function(String) get _onError => _handleError;
+
+  void _handleError(String message) {
+    if (mounted) setState(() => _error = message);
+    if (_controller.listening) {
       _controller.setListening(false);
+    }
+    // لا نُنهي الجلسة هنا؛ قد يكون توقفاً مؤقتاً ويعود المحرك تلقائياً.
+  }
+
+  void _handleStatus(String status) {
+    if (_restarting) return;
+    final s = status.toLowerCase();
+
+    if (s.contains('listening')) {
+      _restartTimer?.cancel();
+      _restartTimer = null;
+      if (mounted && _error != null) setState(() => _error = null);
+      if (!_controller.listening) _controller.setListening(true);
+      return;
+    }
+
+    if (!_sessionActive) return;
+
+    if (_controller.isFinished) {
+      unawaited(_stopSession());
+      return;
+    }
+
+    if (s.contains('done') ||
+        s.contains('notlistening') ||
+        s.contains('error')) {
+      _scheduleRestart();
+    }
+  }
+
+  /// إعادة تشغيل فورية بعد توقف محرك الصوت أثناء التنفس بين الآيات.
+  void _scheduleRestart() {
+    if (_restartTimer?.isActive ?? false) return;
+    _restartTimer = Timer(Duration.zero, () async {
+      _restartTimer = null;
+      if (!_sessionActive || _controller.isFinished) return;
+      await _beginListening(restarting: true);
+    });
+  }
+
+  Future<bool> _beginListening({bool restarting = false}) async {
+    _restarting = true;
+    final bool started;
+    try {
+      started = restarting
+          ? await _speech.restart(
+              onText: _onText,
+              onStatus: _onStatus,
+              onError: _onError,
+            )
+          : await _speech.start(
+              onText: _onText,
+              onStatus: _onStatus,
+              onError: _onError,
+            );
+    } finally {
+      _restarting = false;
+    }
+
+    if (started && _sessionActive && !_controller.isFinished) {
+      await WakelockPlus.enable();
+      if (!_controller.listening) _controller.setListening(true);
+    }
+    return started;
+  }
+
+  Future<void> _toggleListening() async {
+    if (_sessionActive) {
+      await _stopSession();
       return;
     }
 
     if (mounted) setState(() => _error = null);
-    final started = await _speech.start(
-      onText: (text, finalResult) =>
-          _controller.feed(text, finalResult: finalResult),
-      onStatus: (status) {
-        final s = status.toLowerCase();
-        if (s.contains('done') ||
-            s.contains('notlistening') ||
-            s.contains('error')) {
-          _controller.setListening(false);
-        } else if (s.contains('listening')) {
-          _controller.setListening(true);
-        }
-      },
-      onError: (message) {
-        if (mounted) setState(() => _error = message);
-        _controller.setListening(false);
-      },
-    );
+    _sessionActive = true;
+    final started = await _beginListening();
+    if (!started) {
+      _sessionActive = false;
+      _restartTimer?.cancel();
+      _restartTimer = null;
+    }
+  }
 
-    if (started && mounted) _controller.setListening(true);
+  /// الحالة الوحيدة لإغلاق الميكروفون: إيقاف يدوي أو انتهاء آخر آية.
+  Future<void> _stopSession() async {
+    _sessionActive = false;
+    _restartTimer?.cancel();
+    _restartTimer = null;
+    await WakelockPlus.disable();
+    await _speech.cancel();
+    if (mounted && _controller.listening) {
+      _controller.setListening(false);
+    }
+  }
+
+  Future<void> _restartGame() async {
+    await _stopSession();
+    _controller.reset();
+    if (mounted && _error != null) setState(() => _error = null);
   }
 
   @override
@@ -112,15 +206,12 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('تسميع • ${widget.title}'),
+        title: Text('ترسيخ • ${widget.title}'),
         actions: [
           IconButton(
             tooltip: 'إعادة من البداية',
             icon: const Icon(Icons.restart_alt),
-            onPressed: () {
-              unawaited(_speech.cancel());
-              _controller.reset();
-            },
+            onPressed: () => unawaited(_restartGame()),
           ),
           IconButton(
             tooltip: widget.dark ? 'الوضع النهاري' : 'الوضع الليلي',
@@ -260,6 +351,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
                   children: [
                     for (var w = 0; w < _wordsOf(i).length; w++)
                       _word(i, w, theme),
+                    _ayahMark(i, theme),
                   ],
                 ),
               ],
@@ -270,7 +362,8 @@ class _RecitationScreenState extends State<RecitationScreen> {
     );
   }
 
-  List<String> _wordsOf(int ayahIndex) => _wordCache[ayahIndex];
+  /// الكلمات المشكّلة كما وردت في نص قالون (وليست النص المجرّد للمطابقة).
+  List<String> _wordsOf(int ayahIndex) => _controller.displayWordsOf(ayahIndex);
 
   bool _isAyahDone(int ayahIndex) {
     final end = _controller.indexOf(ayahIndex, _wordsOf(ayahIndex).length);
@@ -282,17 +375,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
     final index = _controller.indexOf(ayahIndex, wordIndex);
     final visible = _controller.isVisible(ayahIndex, wordIndex);
 
-    if (!visible) {
-      final length = text.length.clamp(2, 7).toInt();
-      return Text(
-        '_' * length,
-        style: TextStyle(
-          fontFamily: 'Qaloon',
-          fontSize: 19,
-          color: theme.colorScheme.onSurface.withOpacity(0.22),
-        ),
-      );
-    }
+    if (!visible) return _blank(text, theme);
 
     final hinted = _controller.isHinted(ayahIndex, wordIndex);
     final justSaid = index == _controller.cursor - 1 && !hinted;
@@ -300,15 +383,46 @@ class _RecitationScreenState extends State<RecitationScreen> {
     return Text(
       text,
       style: TextStyle(
-        fontFamily: 'Qaloon',
-        fontSize: 25,
-        height: 1.3,
+        fontFamily: 'UthmanicQaloun',
+        fontSize: 27,
+        height: 1.85,
         color: hinted
             ? Colors.amber
             : justSaid
                 ? theme.colorScheme.primary
                 : theme.colorScheme.onSurface,
         fontWeight: justSaid ? FontWeight.bold : FontWeight.normal,
+      ),
+    );
+  }
+
+  /// فراغ مسطّر خفيف مكان الكلمة قبل نطقها.
+  Widget _blank(String word, ThemeData theme) {
+    final width = (word.length * 9.0).clamp(34.0, 110.0).toDouble();
+    return Container(
+      width: width,
+      height: 34,
+      margin: const EdgeInsets.symmetric(vertical: 3),
+      alignment: Alignment.bottomCenter,
+      child: Container(
+        height: 1.2,
+        color: theme.colorScheme.outline.withOpacity(0.35),
+      ),
+    );
+  }
+
+  Widget _ayahMark(int ayahIndex, ThemeData theme) {
+    final ayah = widget.ayahs[ayahIndex];
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Text(
+        ayahMark(ayah.number),
+        style: TextStyle(
+          fontFamily: 'UthmanicQaloun',
+          fontSize: 20,
+          height: 1.2,
+          color: theme.colorScheme.primary,
+        ),
       ),
     );
   }
@@ -342,11 +456,12 @@ class _RecitationScreenState extends State<RecitationScreen> {
                 scale: listening ? 1.1 : 1.0,
                 duration: const Duration(milliseconds: 180),
                 child: InkWell(
-                  onTap: _toggleListening,
+                  onTap: () => unawaited(_toggleListening()),
                   child: CircleAvatar(
                     radius: 34,
-                    backgroundColor:
-                        listening ? Colors.red.shade600 : theme.colorScheme.primary,
+                    backgroundColor: listening
+                        ? Colors.red.shade600
+                        : theme.colorScheme.primary,
                     child: Icon(
                       listening ? Icons.stop : Icons.mic,
                       color: Colors.white,
@@ -358,7 +473,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
               _control(
                 icon: Icons.replay,
                 label: 'إعادة',
-                onPressed: _controller.repeatAyah,
+                onPressed: () => unawaited(_restartGame()),
               ),
             ],
           ),

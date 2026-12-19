@@ -11,6 +11,7 @@ dependencies:
     sdk: flutter
   speech_to_text: ^7.5.0
   shared_preferences: ^2.3.0
+  wakelock_plus: ^1.2.10
 
 dev_dependencies:
   flutter_test:
@@ -22,6 +23,11 @@ flutter:
   assets:
     - assets/quran_qaloon.json
   fonts:
-    - family: Qaloon
+    - family: UthmanicQaloun
       fonts:
         - asset: assets/fonts/UthmanicQaloun-v3.0.ttf
+    - family: ArefRuqaa
+      fonts:
+        - asset: assets/fonts/ArefRuqaa-Regular.ttf
+        - asset: assets/fonts/ArefRuqaa-Bold.ttf
+          weight: 700

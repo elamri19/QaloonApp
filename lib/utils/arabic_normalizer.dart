@@ -42,6 +42,18 @@ class ArabicNormalizer {
     return text.split(' ').where((w) => w.isNotEmpty).toList(growable: false);
   }
 
+  /// كلمات النص العثماني كما هي (بالتشكيل الكامل) للعرض فقط.
+  /// عددها مطابق لعدد [words] لأن التوحيد لا يحذف كلمات، بل يضبط الحروف فقط.
+  static List<String> displayWords(String input) {
+    final text = input.replaceAll(_ayahMarker, ' ').trim();
+    if (text.isEmpty) return const <String>[];
+    return text
+        .split(_spaces)
+        // علامات مثل ۞ لا تُنطق ولا تظهر في كلمات المطابقة، فتُستبعد من العرض.
+        .where((w) => w.isNotEmpty && normalize(w).isNotEmpty)
+        .toList(growable: false);
+  }
+
   /// مسافة التحرير مع إيقاف مبكر؛ كافية لكلمات قصيرة ومتوسطة.
   static int distance(String a, String b, int max) {
     if ((a.length - b.length).abs() > max) return max + 1;

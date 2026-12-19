@@ -37,8 +37,8 @@ class _ReaderScreenState extends State<ReaderScreen> {
           return AlertDialog(
             title: const Text('حجم خط المصحف'),
             content: Slider(
-              min: 18,
-              max: 46,
+              min: 26,
+              max: 40,
               divisions: 14,
               value: value,
               label: ar(value.round()),
@@ -163,7 +163,7 @@ class _ReaderScreenState extends State<ReaderScreen> {
               textAlign: TextAlign.center,
               textDirection: TextDirection.rtl,
               style: TextStyle(
-                fontFamily: 'Qaloon',
+                fontFamily: 'UthmanicQaloun',
                 fontSize: _fontSize,
                 color: theme.colorScheme.onPrimaryContainer,
               ),
@@ -194,34 +194,29 @@ class _ReaderScreenState extends State<ReaderScreen> {
   Widget _ayahTile(Ayah ayah, ThemeData theme) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Text(
-              ayah.text,
-              textDirection: TextDirection.rtl,
+      child: RichText(
+        textDirection: TextDirection.rtl,
+        text: TextSpan(
+          children: [
+            TextSpan(
+              text: ayah.text,
               style: TextStyle(
-                fontFamily: 'Qaloon',
+                fontFamily: 'UthmanicQaloun',
                 fontSize: _fontSize,
                 height: 1.85,
                 color: theme.colorScheme.onSurface,
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          CircleAvatar(
-            radius: 14,
-            backgroundColor: theme.colorScheme.primaryContainer,
-            child: Text(
-              ar(ayah.number),
+            TextSpan(
+              text: '  ${ayahMark(ayah.number)}',
               style: TextStyle(
-                fontSize: 11,
-                color: theme.colorScheme.onPrimaryContainer,
+                fontFamily: 'UthmanicQaloun',
+                fontSize: _fontSize * 0.72,
+                color: theme.colorScheme.primary,
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

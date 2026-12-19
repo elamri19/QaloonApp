@@ -1,8 +1,18 @@
 import 'package:speech_to_text/speech_to_text.dart' as stt;
 
-/// غلاف خفيف حول speech_to_text، يختار أفضل لغة عربية متاحة على الجهاز.
+/// غلاف خفيف حول speech_to_text، يختار أفضل لغة عربية متاحة على الجهاز،
+/// ويُبقي الاستماع مفتوحاً طوال جلسة التسميع (وضع إملاء مستمر).
 class SpeechService {
   final stt.SpeechToText _stt = stt.SpeechToText();
+
+  /// ينتظر المحرك هذه المدة قبل إعلان نهاية الجملة؛ تكفي لأخذ نفس بين الآيات.
+  static const Duration pauseFor = Duration(seconds: 30);
+
+  /// الحد الأعلى لاستماع متواصل قبل إعادة تشغيل المحرك تلقائياً.
+  static const Duration listenFor = Duration(minutes: 10);
+
+  /// إعادة تشغيل فورية بعد توقف مؤقت للالتقاط الأنفاس.
+  static const Duration restartDelay = Duration(milliseconds: 150);
 
   bool _ready = false;
   String _localeId = 'ar-TN';
@@ -36,6 +46,22 @@ class SpeechService {
     required void Function(String text, bool finalResult) onText,
     void Function(String status)? onStatus,
     void Function(String message)? onError,
+  }) =>
+      _listen(onText: onText, onStatus: onStatus, onError: onError, restart: false);
+
+  /// يوقف الجلسة الحالية نظيفاً ثم يعيد فتح الميكروفون بعد ١٥٠ ملّي ثانية.
+  Future<bool> restart({
+    required void Function(String text, bool finalResult) onText,
+    void Function(String status)? onStatus,
+    void Function(String message)? onError,
+  }) =>
+      _listen(onText: onText, onStatus: onStatus, onError: onError, restart: true);
+
+  Future<bool> _listen({
+    required void Function(String text, bool finalResult) onText,
+    void Function(String status)? onStatus,
+    void Function(String message)? onError,
+    required bool restart,
   }) async {
     _statusListener = onStatus;
 
@@ -47,16 +73,24 @@ class SpeechService {
       }
     }
 
+    if (restart) {
+      await cancel();
+      await Future<void>.delayed(restartDelay);
+    }
+
     await _stt.listen(
       localeId: _localeId,
       partialResults: true,
       cancelOnError: true,
       listenMode: stt.ListenMode.dictation,
+      pauseFor: pauseFor,
+      listenFor: listenFor,
       onResult: (result) => onText(result.recognizedWords, result.finalResult),
     );
     return true;
   }
 
+  /// يُستخدم فقط مع انتهاء السورة أو إيقاف المستخدم يدوياً.
   Future<void> stop() async {
     if (_stt.isListening) await _stt.stop();
   }

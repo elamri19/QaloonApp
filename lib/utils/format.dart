@@ -4,3 +4,6 @@ String ar(num value) {
     return String.fromCharCode(0x0660 + digit);
   });
 }
+
+/// زخرفة رقم الآية بالأرقام العربية الهندية: ﴿١﴾
+String ayahMark(int number) => '﴿${ar(number)}﴾';
