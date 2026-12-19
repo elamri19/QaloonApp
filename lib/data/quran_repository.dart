@@ -295,7 +295,6 @@ class QuranSearchIndex {
             bestPos = p + shift;
           }
         }
-        final threshold = expected.length <= 3 ? 0.85 : 0.75;
         final threshold = expected.length <= 3 ? 0.75 : 0.65;
         if (bestPos >= 0 && bestSim >= threshold) {
           matched++;
@@ -311,7 +310,7 @@ class QuranSearchIndex {
           final next = keys[ai + 1];
           if (p + next.length <= chars.length &&
               _similarity(chars.substring(p, p + next.length), next) >=
-                  (next.length <= 3 ? 0.85 : 0.75)) {
+                  (next.length <= 3 ? 0.75 : 0.65)) {
             ai++;
             compared++;
             continue;
