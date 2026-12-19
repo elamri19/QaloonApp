@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import '../models/quran.dart';
 import '../utils/arabic_normalizer.dart';
@@ -36,6 +37,7 @@ class RecitationController extends ChangeNotifier {
   // حالة المحرك المتدفق: الحروف المقروءة وموضعنا داخل الكلمة الحالية.
   List<String> _heardPrev = const <String>[];
   int _wordPos = 0;
+  bool _mismatchReported = false;
 
   static const List<String> _openings = <String>[
     'اعوذباللهمنالشيطانالرجيم',
@@ -66,6 +68,22 @@ class RecitationController extends ChangeNotifier {
   bool isHinted(int ayahIndex, int wordIndex) =>
       _hinted.contains(indexOf(ayahIndex, wordIndex));
 
+  /// يكشف أول [count] كلمة بعد الاكتشاف التلقائي، ويُبقي الباقي مخفياً.
+  /// يُستخدم فقط عند القفز إلى آية من موضعها في التلاوة الحرة.
+  void revealWords(int count) {
+    if (_words.isEmpty) return;
+    final target = count.clamp(0, _words.length).toInt();
+    if (target <= _cursor) return;
+    _cursor = target;
+    _hinted.clear();
+    _syncAyah();
+    _wordPos = 0;
+    _mismatchReported = false;
+    _clearUtterance();
+    _status = isFinished ? 'تمّ التسميع بفضل الله' : 'اكتشاف تلقائي — واصل التلاوة';
+    notifyListeners();
+  }
+
   void _build() {
     _start = List<int>.filled(ayahs.length, 0);
     _end = List<int>.filled(ayahs.length, 0);
@@ -90,6 +108,7 @@ class RecitationController extends ChangeNotifier {
   /// يعيد true عندما تكتمل آية ويجب إعادة تشغيل الاستماع لتفريغ مخزن المحرك.
   bool feed(String transcript, {required bool finalResult}) {
     if (isFinished) return false;
+    _ayahBoundary = false;
 
     var tokens = ArabicNormalizer.words(transcript);
     tokens = _dropFillers(tokens);
@@ -123,12 +142,13 @@ class RecitationController extends ChangeNotifier {
 
     var changed = false;
     final ayahBefore = _current;
-    for (var i = same; i < tokens.length && !isFinished; i++) {
-      if (_consume(tokens[i], strict: finalResult)) {
-        _accepted++;
-        changed = true;
-        if (_current != ayahBefore) break;
-      }
+    final startIndex = same;
+    for (var i = startIndex; i < tokens.length && !isFinished; i++) {
+      // لا تُكشف الكلمة إلا بعد تطابق فعلي؛ [_consume] يتولى التنبيه عند الفشل.
+      if (!_consume(tokens[i], strict: finalResult)) break;
+      _accepted++;
+      changed = true;
+      if (_current != ayahBefore) break;
     }
 
     _utterance = List<String>.unmodifiable(tokens);
@@ -138,7 +158,7 @@ class RecitationController extends ChangeNotifier {
   }
 
   /// يستقبل النص المتراكم من محرك CTC المتدفق (حروف بلا فواصل غالباً).
-  /// يحاذي الحروف المقروءة مع حروف آيات قالون، ويتجاوز ما سقط من التعرف.
+  /// يحاذي الحروف المقروءة مع حروف آيات قالون بدقة صارمة.
   /// يعيد true عند اكتمال آية ليُعاد ضبط مخزن النموذج من غير إغلاق الميكروفون.
   bool feedStream(String transcript) {
     if (isFinished) return false;
@@ -171,9 +191,7 @@ class RecitationController extends ChangeNotifier {
     }
 
     final crossed = _current != ayahBefore;
-    _heardPrev = crossed
-        ? const <String>[]
-        : List<String>.unmodifiable(heard);
+    _heardPrev = crossed ? const <String>[] : List<String>.unmodifiable(heard);
     if (crossed) {
       _wordPos = 0;
       _clearUtterance();
@@ -214,35 +232,33 @@ class RecitationController extends ChangeNotifier {
       return false;
     }
 
-    // حرف سقط في التعرف: تجاوز موضعاً أو موضعين داخل الكلمة نفسها.
-    for (var j = _wordPos + 1;
-        j < expected.length && j <= _wordPos + 2;
-        j++) {
-      if (ch == expected[j]) {
-        _wordPos = j + 1;
-        if (_wordPos >= expected.length) return _finishWord();
-        return false;
-      }
+    // تسامح محدود جداً داخل الكلمة نفسها: تخطّي حرف واحد فقط إن كان التالي مطابقاً.
+    if (_wordPos + 1 < expected.length && ch == expected[_wordPos + 1]) {
+      _wordPos += 2;
+      if (_wordPos >= expected.length) return _finishWord();
+      return false;
     }
 
-    // كلمة كاملة سقطت في التعرف: تجاوزها بصمت داخل الآية الحالية فقط.
-    for (var k = 1; k <= 2 && _cursor + k < _end[_current]; k++) {
-      final next = ArabicNormalizer.phonemeChars(_words[_cursor + k]);
-      if (next.isNotEmpty && ch == next[0]) {
-        _cursor += k;
-        _wordPos = 1;
-        _status = 'تجاوز كلمة لم يسمعها المحرك';
-        if (next.length == 1) return _finishWord();
-        return true;
-      }
-    }
+    // لا نتخطى كلمات كاملة؛ الصوت غير مطابق للنص الحالي.
+    _reportMismatch('الصوت لا يطابق الكلمة الحالية');
     return false;
+  }
+
+  void _reportMismatch(String message) {
+    // اهتزاز خفيف واحد لكل محاولة غير مطابقة متتالية، لا لكل حرف.
+    if (!_mismatchReported) {
+      HapticFeedback.lightImpact();
+      _mistakes++;
+      _mismatchReported = true;
+    }
+    _status = message;
   }
 
   bool _finishWord() {
     _hinted.remove(_cursor);
     _cursor++;
     _wordPos = 0;
+    _mismatchReported = false;
     _status = 'أحسنت، واصل';
     final before = _current;
     _advanceAyah();
@@ -262,16 +278,15 @@ class RecitationController extends ChangeNotifier {
     if (_matches(expected, heard)) {
       _cursor++;
       _hinted.remove(_cursor - 1);
+      _wordPos = 0;
+      _mismatchReported = false;
       _status = 'أحسنت، واصل';
       _advanceAyah();
       if (isFinished) _status = 'تمّ التسميع بفضل الله';
       return true;
     }
 
-    if (strict) {
-      _mistakes++;
-      _status = 'لم تطابق: $heard';
-    }
+    if (strict) _reportMismatch('لم تطابق: $heard');
     return false;
   }
 
@@ -303,6 +318,7 @@ class RecitationController extends ChangeNotifier {
     _cursor = index + 1;
     _status = 'تلميح: ${_words[index]}';
     _advanceAyah();
+    _mismatchReported = false;
     if (_current != ayahBefore) {
       _clearUtterance();
       _heardPrev = const <String>[];
@@ -323,6 +339,7 @@ class RecitationController extends ChangeNotifier {
     _clearUtterance();
     _heardPrev = const <String>[];
     _wordPos = 0;
+    _mismatchReported = false;
     _ayahBoundary = false;
     _status = 'أعد تسميع الآية ${ayahs[_current].reference}';
     notifyListeners();
@@ -336,6 +353,7 @@ class RecitationController extends ChangeNotifier {
     _clearUtterance();
     _heardPrev = const <String>[];
     _wordPos = 0;
+    _mismatchReported = false;
     _ayahBoundary = false;
     _status = 'اضغط على الميكروفون لبدء التسميع';
     notifyListeners();
@@ -373,13 +391,18 @@ class RecitationController extends ChangeNotifier {
 
   static bool _matches(String expected, String heard) {
     if (expected == heard) return true;
-    final tolerance = expected.length > 5 ? 2 : 1;
-    if (ArabicNormalizer.distance(expected, heard, tolerance) <= tolerance) {
-      return true;
-    }
-    // تجاهل أداة التعريف في أحد الطرفين.
-    final e = expected.startsWith('ال') ? expected.substring(2) : expected;
-    final h = heard.startsWith('ال') ? heard.substring(2) : heard;
-    return e == h;
+    final eKey = ArabicNormalizer.phonemeKey(expected);
+    final hKey = ArabicNormalizer.phonemeKey(heard);
+    if (eKey.isEmpty || hKey.isEmpty) return false;
+    if (eKey == hKey) return true;
+
+    final maxLen = eKey.length > hKey.length ? eKey.length : hKey.length;
+    final threshold = maxLen <= 3 ? 0.85 : 0.75;
+    final maxDist = ((1.0 - threshold) * maxLen).floor();
+    final allowed = maxDist < 1 ? 1 : maxDist;
+    final d = ArabicNormalizer.distance(eKey, hKey, allowed);
+    if (d > allowed) return false;
+    final sim = 1.0 - (d / maxLen);
+    return sim >= threshold;
   }
 }

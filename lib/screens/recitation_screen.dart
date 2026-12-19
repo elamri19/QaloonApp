@@ -4,8 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../controllers/recitation_controller.dart';
+import '../data/quran_repository.dart';
 import '../models/quran.dart';
 import '../services/speech_service.dart';
+import '../utils/arabic_normalizer.dart';
 import '../utils/format.dart';
 
 class RecitationScreen extends StatefulWidget {
@@ -16,6 +18,7 @@ class RecitationScreen extends StatefulWidget {
     required this.title,
     required this.dark,
     required this.onThemeToggle,
+    this.autoDetect = false,
   });
 
   final QuranData data;
@@ -23,13 +26,15 @@ class RecitationScreen extends StatefulWidget {
   final String title;
   final bool dark;
   final VoidCallback onThemeToggle;
+  /// عند true تبدأ الجلسة باكتشاف السورة/الآية من التلاوة نفسها.
+  final bool autoDetect;
 
   @override
   State<RecitationScreen> createState() => _RecitationScreenState();
 }
 
 class _RecitationScreenState extends State<RecitationScreen> {
-  late final RecitationController _controller;
+  late RecitationController _controller;
   final SpeechService _speech = SpeechService();
   final ScrollController _scroll = ScrollController();
   final GlobalKey _currentKey = GlobalKey();
@@ -44,17 +49,50 @@ class _RecitationScreenState extends State<RecitationScreen> {
   bool _ignoreUntilReset = false;
   Timer? _restartTimer;
 
+  /// كل جلسة تبدأ باكتشاف موضع التلاوة؛ ينتهي الاكتشاف بأول تطابق،
+  /// أو بالعودة للمطابقة المتسلسلة بعد بضع كلمات في الوضع المقيّد بالسورة.
+  bool _detecting = true;
+  bool _detectBusy = false;
+  bool _detectGlobal = false;
+  QuranSearchIndex? _index;
+  final List<String> _detectBuffer = <String>[];
+
+  bool get _waitingForDetection => _detecting && _controller.words.isEmpty;
+  bool get _sessionComplete => !_waitingForDetection && _controller.isFinished;
+
+  /// الوضع العادي يقيّد البحث بالسور الواقعة في نطاق الجلسة تفادياً للقفز
+  /// إلى الفاتحة بمجرد نطق البسملة. التسميع الحر يبحث في كل المصحف.
+  Set<int>? get _detectSurahs {
+    if (!_detecting || _detectGlobal) return null;
+    return _controller.ayahs.map((a) => a.surah).toSet();
+  }
+
   @override
   void initState() {
     super.initState();
-    _controller = RecitationController(widget.ayahs, title: widget.title);
+    _detectGlobal = widget.autoDetect || widget.ayahs.isEmpty;
+    _detecting = true;
+    _controller = RecitationController(
+      widget.ayahs,
+      title: widget.title,
+    );
     _controller.addListener(_onControllerChanged);
+    _info = _detectGlobal
+        ? 'ابدأ التلاوة من أي موضع في المصحف وسأكتشف الآية تلقائياً...'
+        : 'ابدأ التلاوة وسأكتشف موضعك في هذه السورة تلقائياً...';
+    unawaited(_ensureIndex());
+    // التسميع الحر يبدأ الاستماع فوراً؛ في الوضع المقيّد يبدأ المستخدم بالميكروفون.
+    if (_detectGlobal) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_sessionActive) unawaited(_toggleListening());
+      });
+    }
   }
 
   void _onControllerChanged() {
     if (mounted) setState(() {});
 
-    if (_sessionActive && _controller.isFinished) {
+    if (_sessionActive && _sessionComplete) {
       unawaited(_stopSession());
       return;
     }
@@ -86,9 +124,111 @@ class _RecitationScreenState extends State<RecitationScreen> {
     super.dispose();
   }
 
+  Future<QuranSearchIndex> _ensureIndex() async {
+    final existing = _index;
+    if (existing != null) return existing;
+    final built = await QuranRepository.instance.searchIndex();
+    _index = built;
+    return built;
+  }
+
+  /// المحركان يُرجعان النص تراكمياً، لذلك نستبدل المخزن لا نُضيف إليه.
+  void _pushDetectTokens(String text) {
+    final tokens = ArabicNormalizer.words(text);
+    if (tokens.isEmpty) return;
+    _detectBuffer
+      ..clear()
+      ..addAll(tokens);
+    if (_detectBuffer.length > 24) {
+      _detectBuffer.removeRange(0, _detectBuffer.length - 24);
+    }
+  }
+
+  Future<void> _tryDetect(String text) async {
+    if (_detectBusy) return;
+    _detectBusy = true;
+    try {
+      _pushDetectTokens(text);
+      if (_detectBuffer.length < 3) return;
+
+      final index = await _ensureIndex();
+      if (!mounted) return;
+      final match = index.find(
+        _detectBuffer,
+        minScore: 0.80,
+        surahs: _detectSurahs,
+      );
+      if (match == null) return; // ننتظر مزيداً من الكلام قبل الحكم
+
+      final surah = widget.data.surah(match.surah);
+      final startAyahIndex =
+          (match.ayah - 1).clamp(0, surah.ayahs.length - 1).toInt();
+      final ayahs = surah.ayahs.sublist(startAyahIndex);
+
+      final old = _controller;
+      final controller = RecitationController(
+        ayahs,
+        title: 'سورة ${surah.name}',
+      );
+      // اكشف فقط الكلمات التي نطقها القارئ فعلاً، والباقي يبقى مسطّراً.
+      final reveal = (match.wordOffset + match.matchedWords)
+          .clamp(0, controller.words.length)
+          .toInt();
+      controller.revealWords(reveal);
+
+      if (!mounted) {
+        old.dispose();
+        controller.dispose();
+        return;
+      }
+      setState(() {
+        _detecting = false;
+        _detectBuffer.clear();
+        _info = 'تم اكتشاف سورة ${surah.name} آية ${ar(match.ayah)} — واصل التلاوة';
+        old.removeListener(_onControllerChanged);
+        old.dispose();
+        _controller = controller;
+        _controller.addListener(_onControllerChanged);
+        _lastCurrent = _controller.currentAyah;
+      });
+
+      // أعد ضبط مخزن المحرك ليبدأ من الكلمة التالية من غير إغلاق الميكروفون.
+      _ignoreUntilReset = true;
+      _scheduleRestart(force: true);
+    } finally {
+      _detectBusy = false;
+    }
+  }
+
+  /// يتيح للمستخدم طلب الاكتشاف من أي موضع أثناء جلسة عادية.
+  Future<void> _enableGlobalDetection() async {
+    if (!mounted) return;
+    setState(() {
+      _detecting = true;
+      _detectGlobal = true;
+      _detectBuffer.clear();
+      _detectBusy = false;
+      _error = null;
+      _info = 'ابدأ التلاوة من أي موضع في المصحف وسأكتشف الآية تلقائياً...';
+    });
+    unawaited(_ensureIndex());
+    if (!_sessionActive) {
+      await _toggleListening();
+    } else {
+      _ignoreUntilReset = true;
+      _scheduleRestart(force: true);
+    }
+  }
+
   void Function(String, bool) get _onText => (text, finalResult) {
         // بين اكتمال الآية وإعادة ضبط مخزن النموذج لا نستقبل نصاً قديماً.
         if (_ignoreUntilReset || !_sessionActive) return;
+
+        if (_detecting) {
+          unawaited(_tryDetect(text));
+          return;
+        }
+
         final currentBefore = _controller.currentAyah;
         // المحرك المحلي يبث نصاً متدفقاً بلا فواصل، فيُحاذى على مستوى الحروف؛
         // والمحرك الاحتياطي يُطابق على مستوى الكلمات.
@@ -98,7 +238,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
         if (!_sessionActive) return;
 
-        if (_controller.isFinished) {
+        if (_sessionComplete) {
           unawaited(_stopSession());
           return;
         }
@@ -146,7 +286,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
     if (!_sessionActive) return;
 
-    if (_controller.isFinished) {
+    if (_sessionComplete) {
       unawaited(_stopSession());
       return;
     }
@@ -165,7 +305,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
     _restartTimer?.cancel();
     _restartTimer = Timer(Duration.zero, () async {
       _restartTimer = null;
-      if (!_sessionActive || _controller.isFinished) return;
+      if (!_sessionActive || _sessionComplete) return;
       await _beginListening(restarting: true);
     });
   }
@@ -193,7 +333,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
       _ignoreUntilReset = false;
     }
 
-    if (started && _sessionActive && !_controller.isFinished) {
+    if (started && _sessionActive && !_sessionComplete) {
       await WakelockPlus.enable();
       if (!_controller.listening) _controller.setListening(true);
       if (mounted) setState(() => _info = _speech.engineLabel);
@@ -245,8 +385,13 @@ class _RecitationScreenState extends State<RecitationScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text('ترسيخ • ${widget.title}'),
+        title: Text('ترسيخ • ${_controller.title}'),
         actions: [
+          IconButton(
+            tooltip: 'اكتشاف حر من أي موضع',
+            icon: const Icon(Icons.travel_explore),
+            onPressed: () => unawaited(_enableGlobalDetection()),
+          ),
           IconButton(
             tooltip: 'إعادة من البداية',
             icon: const Icon(Icons.restart_alt),
@@ -275,7 +420,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
   }
 
   Widget _statusBar(ThemeData theme) {
-    final done = _controller.isFinished;
+    final done = _sessionComplete;
     final icon = done
         ? Icons.check_circle
         : _controller.listening
@@ -341,16 +486,38 @@ class _RecitationScreenState extends State<RecitationScreen> {
   }
 
   Widget _ayahList(ThemeData theme) {
-    if (widget.ayahs.isEmpty) {
+    if (_waitingForDetection) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.travel_explore,
+                  size: 56, color: theme.colorScheme.primary),
+              const SizedBox(height: 16),
+              Text(
+                'ابدأ التلاوة من أي سورة وأي آية؛\nسأكتشف موضعك تلقائياً وأخفي ما لم تقرأه.',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyLarge,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final ayahs = _controller.ayahs;
+    if (ayahs.isEmpty) {
       return const Center(child: Text('لا توجد آيات في هذا النطاق'));
     }
 
     return ListView.builder(
       controller: _scroll,
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      itemCount: widget.ayahs.length,
+      itemCount: ayahs.length,
       itemBuilder: (context, i) {
-        final ayah = widget.ayahs[i];
+        final ayah = ayahs[i];
 
         if (i > _controller.currentAyah) {
           return Card(
@@ -462,7 +629,7 @@ class _RecitationScreenState extends State<RecitationScreen> {
   }
 
   Widget _ayahMark(int ayahIndex, ThemeData theme) {
-    final ayah = widget.ayahs[ayahIndex];
+    final ayah = _controller.ayahs[ayahIndex];
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Text(

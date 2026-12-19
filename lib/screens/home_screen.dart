@@ -78,6 +78,19 @@ class _HomeScreenState extends State<HomeScreen> {
     ));
   }
 
+  void _freeRecitation(QuranData data) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => RecitationScreen(
+        data: data,
+        ayahs: const <Ayah>[],
+        title: 'تسميع حر',
+        dark: widget.dark,
+        onThemeToggle: widget.onThemeToggle,
+        autoDetect: true,
+      ),
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -102,10 +115,24 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       floatingActionButton: _data == null
           ? null
-          : FloatingActionButton.extended(
-              onPressed: () => _quickStart(_data!),
-              icon: const Icon(Icons.mic_none),
-              label: const Text('تسميع الفاتحة'),
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                FloatingActionButton.extended(
+                  heroTag: 'free-recitation',
+                  onPressed: () => _freeRecitation(_data!),
+                  icon: const Icon(Icons.travel_explore),
+                  label: const Text('تسميع حر (من أي موضع)'),
+                ),
+                const SizedBox(height: 10),
+                FloatingActionButton.extended(
+                  heroTag: 'fatiha-recitation',
+                  onPressed: () => _quickStart(_data!),
+                  icon: const Icon(Icons.mic_none),
+                  label: const Text('تسميع الفاتحة'),
+                ),
+              ],
             ),
       body: _buildBody(theme),
     );
